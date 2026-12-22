@@ -1,39 +1,94 @@
-# meowpaper
+<div align="center">
+
+![Two glitchy blue cat eyes looking around and blinking above the word MEOWPAPER](docs/banner.gif)
+
+**Your desktop is watching you back.**
 
 A tiny live wallpaper player for Windows. One folder is one wallpaper.
 
-[繁體中文](#繁體中文)
+![License: MIT](https://img.shields.io/badge/license-MIT-46d6ff?style=flat-square)
+![Written in Rust](https://img.shields.io/badge/written_in-Rust-ff5caa?style=flat-square)
+![Windows 11](https://img.shields.io/badge/Windows-11-b6f03c?style=flat-square)
+![Exe size: about 1.2 MB](https://img.shields.io/badge/exe-about_1.2_MB-ffb830?style=flat-square)
 
-![Shasha on the desktop](docs/shasha.png)
+**English** · [繁體中文](README.zh-TW.md)
 
-- Pictures, animated GIF and WebP, numbered frames, sprite sheets
-- Pixel art stays sharp: whole-number scaling, no blur
-- Pauses on any monitor that a window is covering
-- No browser inside, no installer, no network access. One exe of about 1.2 MB
-- Comes with **Shasha**, glitchy cat eyes that follow your mouse, and **window-cat**
+</div>
 
-## Use
+## Why
 
-Keep `meowpaper.exe`, `meowpaper.ini` and the `walls` folder together, then:
+We wanted a cat living behind the desktop icons, without a web browser running underneath to draw it.
 
+- **Tiny.** One exe of about 1.2 MB. It used about 6 MB of memory on our test PC.
+- **Polite.** It stops drawing on any monitor that a window is covering.
+- **Sharp.** Pixel art is scaled by whole numbers, so it never blurs.
+- **Quiet.** No installer, no account, no network access.
+- **Yours.** Drop a picture onto the exe and it becomes your wallpaper.
+
+## Meet the residents
+
+### Shasha
+
+Her eyes follow your mouse. Click the desktop and she blinks. Leave the mouse alone for four seconds
+and she gets bored and looks around. Change her eyes, noise and light in `walls/shasha/wall.ini`, and she
+changes within a second.
+
+![Shasha in blue, green, amber and pink](docs/colors.gif)
+
+### window-cat
+
+Sits on the sill at night and swings its tail. It is one picture and a few lines of text, so it is a good one to copy.
+
+![A black cat on a window sill in front of a city at night](docs/window-cat.gif)
+
+<details>
+<summary>What it looks like on a real desktop</summary>
+
+![Shasha behind the desktop icons in Windows 11](docs/shasha.png)
+
+</details>
+
+## Quick start
+
+There is no download yet. With [Rust](https://rustup.rs) installed, run this in the project folder:
+
+```powershell
+cargo build --release
+copy target\release\meowpaper.exe .
+.\meowpaper
 ```
-meowpaper                 start
-meowpaper stop            stop and bring the normal wallpaper back
-meowpaper list            show what is in the walls folder
-meowpaper use NAME        switch wallpaper
-meowpaper import PATH     copy a picture or a folder of frames into walls and use it
-```
 
-Or drop a picture onto `meowpaper.exe`. Changes show up within about a second, no restart.
+Keep `meowpaper.exe`, `meowpaper.ini` and the `walls` folder together.
+
+| Command | What it does |
+|---|---|
+| `meowpaper` | start |
+| `meowpaper list` | show what is in the `walls` folder |
+| `meowpaper use NAME` | switch wallpaper |
+| `meowpaper import PATH` | copy in a picture or a folder of frames, and use it |
+| `meowpaper stop` | stop and bring your normal wallpaper back |
 
 To start it with Windows, put a shortcut to it in the folder that `shell:startup` opens.
 
-## Make a wallpaper
+## Make your own
 
-Make a folder in `walls` and put a picture in it. That is already a wallpaper.
-Several pictures in one folder play in order (`2.png` before `10.png`).
+**No code:** make a folder in `walls` and put a picture in it. That is already a wallpaper.
+PNG, JPEG, GIF, WebP and BMP work. Several pictures in one folder play in order, with `2.png` before `10.png`.
 
-Add a `wall.ini` for more control. Every line is optional:
+**A little text:** add a `wall.ini`. This is all of window-cat:
+
+```ini
+type = sheet
+file = sheet.png
+cols = 4
+rows = 3
+fps = 6
+```
+
+<details>
+<summary>Every setting</summary>
+
+All of them are optional.
 
 | Key | Values | Default |
 |---|---|---|
@@ -45,57 +100,49 @@ Add a `wall.ini` for more control. Every line is optional:
 | `fps` | 0.1 to 60, for `frames` and `sheet` | 8 |
 | `cols`, `rows`, `count` | grid of a `sheet` | 1, 1, all |
 
-`walls/window-cat` is a working `sheet` example. To share a wallpaper, zip its folder.
+For a different wallpaper on the second monitor, set `wall.2 = NAME` in `meowpaper.ini`.
 
-For a different wallpaper per monitor, set `wall.2 = NAME` in `meowpaper.ini`.
+</details>
 
-## Is it safe to use wallpapers from strangers?
+**Some Rust:** implement `Scene` and add it to `library::open`. A scene that slowly breathes blue:
 
-Wallpapers are only data. Nothing in them is run, and `file` cannot point outside
-the wallpaper's own folder. They are still decoded as pictures, so the usual care applies.
+```rust
+struct Breathe;
 
-## Known limits
-
-- The exe is not signed. SmartScreen may warn, and Smart App Control blocks it.
-  You do not need to turn that off for this: skip meowpaper on such a PC.
-- Tested on one Windows 11 PC (a virtual machine) with one monitor.
-  Several monitors, Windows 10 and mixed DPI are written for but **not tested yet**.
-- No video, no shaders, no sound. Large GIFs are drawn by the CPU.
-- It does not read Wallpaper Engine projects.
-
-## Build
-
-```
-cargo build --release
+impl Scene for Breathe {
+    fn size(&self) -> (usize, usize) { (1, 1) }
+    fn dest(&self) -> Rect { Rect { x: 0, y: 0, w: 1920, h: 1080 } }
+    fn frame(&mut self, input: &Input, out: &mut [u32]) -> Tick {
+        out[0] = ((input.ms / 900.0).sin() * 60.0 + 90.0) as u32; // 0x00RRGGBB
+        Tick { changed: true, wait: Duration::from_millis(33) }
+    }
+}
 ```
 
-Then copy `target/release/meowpaper.exe` next to `meowpaper.ini`, or run it with `--home .`
+To share a wallpaper, zip its folder.
 
-New kinds of wallpaper in Rust: implement `Scene` (`src/scene.rs`) and add it to `library::open`.
+## Good to know
+
+**Can I use wallpapers from strangers?** Wallpapers are only data. Nothing in them is run, and `file` cannot
+point outside the wallpaper's own folder. They are still decoded as pictures, so the usual care applies.
+
+**Windows warns me about it.** The exe is not signed. SmartScreen may warn, and Smart App Control blocks it.
+Please don't turn that off just for a wallpaper. Skip meowpaper on that PC.
+
+**What has been tested?** One Windows 11 virtual machine with one monitor. There is code for several monitors,
+Windows 10 and mixed DPI, but we have **not tested** those yet, or animated WebP. If you try one, tell us how it went.
+
+**What can't it do?** No video, shaders or sound. Large GIFs are drawn by the CPU.
+It does not read Wallpaper Engine projects.
+
+**What's next?** MP4, and shaders, so that you can write a moving wallpaper without Rust.
 
 ## License
 
-MIT, including the bundled wallpapers. Made by Souta and Xiaotian at Meowfia.
+[MIT](LICENSE), and that includes Shasha and window-cat. Use them, change them, sell them. Just keep the license notice.
 
----
+<div align="center">
 
-## 繁體中文
+Made by **Souta** and **TeNNoSuKe** at Meowfia
 
-Windows 用的迷你動態桌布播放器。一個資料夾就是一張桌布。
-
-- 支援圖片、GIF、會動的 WebP、連續圖、像素圖集
-- 像素圖只用整數倍放大，不會糊
-- 哪個螢幕被視窗蓋滿，那個螢幕就暫停
-- 沒塞瀏覽器、不用安裝、不連網，一個約 1.2 MB 的 exe
-- 內建**沙沙**（會跟著滑鼠看的故障貓眼）和**窗台貓**
-
-**開始用**：`meowpaper.exe`、`meowpaper.ini`、`walls` 放在一起，執行 `meowpaper`。
-想用自己的圖，直接把圖拖到 `meowpaper.exe` 上，或用 `meowpaper import 路徑`。
-換桌布用 `meowpaper use 名字`，關掉用 `meowpaper stop`。
-
-**做桌布**：在 `walls` 開一個資料夾，把圖丟進去就好，放很多張會照順序播。
-要細調再加 `wall.ini`，欄位看上面的表。要分享就把資料夾壓成 zip。
-
-**還要知道的事**：exe 沒有簽章，SmartScreen 可能會警告，「智慧型應用程式控制」會直接擋掉，
-不用為了它關防護。目前只在一台單螢幕的 Windows 11 虛擬機測過，
-多螢幕、Windows 10、混用縮放比例都還沒測。還不支援影片和 shader。
+</div>
