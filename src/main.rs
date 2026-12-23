@@ -6,6 +6,7 @@ mod library;
 mod media;
 mod scene;
 mod shasha;
+mod video;
 
 use desktop::{wide, Monitor, Wall};
 use ini::Ini;
@@ -24,11 +25,11 @@ meowpaper                 start (settings: meowpaper.ini)
 meowpaper stop            stop and bring the normal wallpaper back
 meowpaper list            show what is in the walls folder
 meowpaper use NAME        switch wallpaper
-meowpaper import PATH     copy a picture or a folder of frames into walls and use it
+meowpaper import PATH     copy a picture, a video or a folder of frames into walls and use it
   --home DIR              use DIR instead of the folder meowpaper.exe is in
   --log                   write speed numbers to meowpaper.log every 5 seconds
 
-You can also drop a picture onto meowpaper.exe.";
+You can also drop a picture or a video onto meowpaper.exe.";
 
 /// A windows-subsystem program has no console of its own, so borrow the caller's.
 fn borrow_console() -> bool {
@@ -136,7 +137,8 @@ fn build(home: &Home, monitors: &[Monitor]) -> (Vec<Stage>, bool) {
             continue;
         };
         let (w, h) = scene.size();
-        home.log(&format!("monitor {}: {name} {w}x{h} -> {:?} ({})", i + 1, scene.dest(), wall.layout));
+        let note = scene.note();
+        home.log(&format!("monitor {}: {name} {w}x{h} -> {:?} ({}) {note}", i + 1, scene.dest(), wall.layout));
         let now = Instant::now();
         stages.push(Stage {
             monitor: *m,
@@ -207,6 +209,7 @@ fn run(home: &Home, stop: HANDLE, stats: bool) {
                     ms: start.elapsed().as_secs_f32() * 1000.0,
                     mouse: desktop::mouse(s.monitor.area),
                     clicked: down && !s.was_down,
+                    late: now.saturating_duration_since(s.next),
                 };
                 s.was_down = down;
                 let t = s.scene.frame(&input, &mut s.px);
@@ -268,7 +271,7 @@ fn main() {
             return say(&format!("now using {name}"));
         }
         ["import", path] => return say(&format!("imported as {}", import(path))),
-        // A picture dropped onto the exe: import it, then start if needed.
+        // A file dropped onto the exe: import it, then start if needed.
         [path] if Path::new(path).exists() => {
             import(path);
             if running {

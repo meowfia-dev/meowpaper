@@ -254,7 +254,7 @@ mod tests {
     fn run(s: &mut Shasha, ms: f32, mouse: (f32, f32), clicked: bool, noise: f32) -> Vec<u32> {
         s.cfg.noise = noise;
         let mut out = vec![0; s.w * s.h];
-        s.frame(&Input { ms, mouse, clicked }, &mut out);
+        s.frame(&Input { ms, mouse, clicked, late: Duration::ZERO }, &mut out);
         out
     }
     fn bright(px: &[u32]) -> usize {

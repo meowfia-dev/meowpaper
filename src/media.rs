@@ -39,6 +39,30 @@ pub fn place(fit: Fit, (w, h): (u32, u32), (sw, sh): (i32, i32), whole: bool) ->
     Rect { x: (sw - dw) / 2, y: (sh - dh) / 2, w: dw, h: dh }
 }
 
+/// How something of a given size goes on screen, from the wallpaper's settings.
+#[derive(Clone, Copy, Debug)]
+pub struct Look {
+    pub dest: Rect,
+    pub smooth: bool,
+    pub background: u32,
+}
+
+pub fn look(ini: &Ini, size: (u32, u32), screen: (i32, i32)) -> Look {
+    let smooth = match ini.get("scale") {
+        Some("pixel") => false,
+        Some("smooth") => true,
+        _ => size.0 > PIXEL_WIDTH,
+    };
+    let fit = match ini.get("fit") {
+        Some("contain") => Fit::Contain,
+        Some("stretch") => Fit::Stretch,
+        Some("center") => Fit::Center,
+        _ => Fit::Cover,
+    };
+    let [r, g, b] = ini.rgb("background").unwrap_or([0, 0, 0]).map(u32::from);
+    Look { dest: place(fit, size, screen, !smooth), smooth, background: r << 16 | g << 8 | b }
+}
+
 fn limits() -> Limits {
     let mut l = Limits::default();
     l.max_image_width = Some(16384);
@@ -47,7 +71,7 @@ fn limits() -> Limits {
     l
 }
 
-fn oops(p: &Path, e: impl std::fmt::Display) -> String {
+pub fn oops(p: &Path, e: impl std::fmt::Display) -> String {
     format!("{}: {e}", p.display())
 }
 
@@ -94,9 +118,7 @@ pub struct Media {
     /// First animation frame, already decoded to learn the size.
     first: Option<(RgbaImage, Duration)>,
     size: (u32, u32),
-    dest: Rect,
-    smooth: bool,
-    bg: [u8; 3],
+    look: Look,
     done: bool,
 }
 
@@ -126,8 +148,8 @@ impl Media {
         let size = img.dimensions();
         let mut m = Media::new(Source::Still(img), None, size, ini, screen);
         // A still picture is scaled once, properly, then shown 1:1.
-        if m.smooth {
-            let (w, h) = (m.dest.w as u32, m.dest.h as u32);
+        if m.look.smooth {
+            let (w, h) = (m.look.dest.w as u32, m.look.dest.h as u32);
             if let Source::Still(img) = &mut m.source {
                 if img.dimensions() != (w, h) {
                     *img = imageops::resize(img, w, h, FilterType::CatmullRom);
@@ -173,20 +195,7 @@ impl Media {
         ini: &Ini,
         screen: (i32, i32),
     ) -> Media {
-        let smooth = match ini.get("scale") {
-            Some("pixel") => false,
-            Some("smooth") => true,
-            _ => size.0 > PIXEL_WIDTH,
-        };
-        let fit = match ini.get("fit") {
-            Some("contain") => Fit::Contain,
-            Some("stretch") => Fit::Stretch,
-            Some("center") => Fit::Center,
-            _ => Fit::Cover,
-        };
-        let dest = place(fit, size, screen, !smooth);
-        let bg = ini.rgb("background").unwrap_or([0, 0, 0]);
-        Media { source, first, size, dest, smooth, bg, done: false }
+        Media { source, first, size, look: look(ini, size, screen), done: false }
     }
 }
 
@@ -195,24 +204,23 @@ fn fps_wait(ini: &Ini) -> Duration {
 }
 
 /// Copy the `size` area of `img` starting at `at`, blending transparency over `bg`.
-fn blit(img: &RgbaImage, at: (u32, u32), size: (u32, u32), bg: [u8; 3], out: &mut [u32]) {
-    let bg32 = (bg[0] as u32) << 16 | (bg[1] as u32) << 8 | bg[2] as u32;
+fn blit(img: &RgbaImage, at: (u32, u32), size: (u32, u32), bg: u32, out: &mut [u32]) {
     let raw = img.as_raw();
     for y in 0..size.1 {
         let row = &mut out[(y * size.0) as usize..][..size.0 as usize];
         let sy = y + at.1;
         if sy >= img.height() || at.0 >= img.width() {
-            row.fill(bg32);
+            row.fill(bg);
             continue;
         }
         let n = size.0.min(img.width() - at.0) as usize;
         let from = (sy as usize * img.width() as usize + at.0 as usize) * 4;
         for (o, p) in row.iter_mut().zip(raw[from..from + n * 4].chunks_exact(4)) {
             let a = p[3] as u32;
-            let mix = |i: usize| (p[i] as u32 * a + bg[i] as u32 * (255 - a) + 127) / 255;
+            let mix = |i: usize| (p[i] as u32 * a + (bg >> (16 - 8 * i) & 255) * (255 - a) + 127) / 255;
             *o = mix(0) << 16 | mix(1) << 8 | mix(2);
         }
-        row[n..].fill(bg32);
+        row[n..].fill(bg);
     }
 }
 
@@ -221,14 +229,13 @@ impl Scene for Media {
         (self.size.0 as usize, self.size.1 as usize)
     }
     fn dest(&self) -> Rect {
-        self.dest
+        self.look.dest
     }
     fn smooth(&self) -> bool {
-        self.smooth
+        self.look.smooth
     }
     fn background(&self) -> u32 {
-        let [r, g, b] = self.bg.map(u32::from);
-        r << 16 | g << 8 | b
+        self.look.background
     }
 
     fn frame(&mut self, _: &Input, out: &mut [u32]) -> Tick {
@@ -236,7 +243,7 @@ impl Scene for Media {
         if self.done {
             return idle;
         }
-        let (size, bg) = (self.size, self.bg);
+        let (size, bg) = (self.size, self.look.background);
         let wait = match &mut self.source {
             Source::Still(img) => {
                 blit(img, (0, 0), size, bg, out);
@@ -291,7 +298,7 @@ mod tests {
     use super::*;
     use image::{Delay, Frame, Rgba};
 
-    const NO_INPUT: Input = Input { ms: 0.0, mouse: (0.0, 0.0), clicked: false };
+    const NO_INPUT: Input = Input { ms: 0.0, mouse: (0.0, 0.0), clicked: false, late: Duration::ZERO };
 
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("meowpaper-media-{}", std::process::id()));

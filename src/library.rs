@@ -6,15 +6,26 @@ use crate::ini::Ini;
 use crate::media::Media;
 use crate::scene::Scene;
 use crate::shasha::Shasha;
+use crate::video::Video;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 const PICTURES: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
+const VIDEOS: [&str; 3] = ["mp4", "m4v", "mov"];
 
-fn is_picture(p: &Path) -> bool {
+fn has_ending(p: &Path, endings: &[&str]) -> bool {
     p.extension()
         .and_then(|e| e.to_str())
-        .is_some_and(|e| PICTURES.contains(&e.to_ascii_lowercase().as_str()))
+        .is_some_and(|e| endings.contains(&e.to_ascii_lowercase().as_str()))
+}
+fn is_picture(p: &Path) -> bool {
+    has_ending(p, &PICTURES)
+}
+fn is_video(p: &Path) -> bool {
+    has_ending(p, &VIDEOS)
+}
+fn is_media(p: &Path) -> bool {
+    is_picture(p) || is_video(p)
 }
 
 fn plain_name(name: &str) -> bool {
@@ -54,24 +65,24 @@ fn natural(p: &Path) -> Vec<(u64, String)> {
     out
 }
 
-fn pictures(dir: &Path) -> Result<Vec<PathBuf>, String> {
+fn files(dir: &Path, wanted: fn(&Path) -> bool) -> Result<Vec<PathBuf>, String> {
     let mut v: Vec<PathBuf> = fs::read_dir(dir)
         .map_err(|e| format!("{}: {e}", dir.display()))?
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.is_file() && is_picture(p))
+        .filter(|p| p.is_file() && wanted(p))
         .collect();
     v.sort_by_key(|p| natural(p));
     Ok(v)
 }
 
-/// Folder or bare picture for this name.
+/// Folder or bare file for this name.
 fn locate(walls: &Path, name: &str) -> Result<PathBuf, String> {
     if !plain_name(name) {
         return Err(format!("'{name}' is not a wallpaper name"));
     }
     let p = walls.join(name);
-    if p.is_dir() || (p.is_file() && is_picture(&p)) {
+    if p.is_dir() || (p.is_file() && is_media(&p)) {
         return Ok(p);
     }
     Err(format!("no wallpaper called '{name}'"))
@@ -88,54 +99,67 @@ pub fn list(walls: &Path) -> Vec<String> {
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|e| e.path().is_dir() || is_picture(&e.path()))
+        .filter(|e| e.path().is_dir() || is_media(&e.path()))
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
     v.sort();
     v
 }
 
-pub fn open(walls: &Path, name: &str, screen: (i32, i32), seed: u32) -> Result<Box<dyn Scene>, String> {
-    let at = locate(walls, name)?;
-    if at.is_file() {
-        return Ok(Box::new(Media::file(&at, &Ini::default(), screen)?));
-    }
-    let ini = Ini::parse(&fs::read_to_string(at.join("wall.ini")).unwrap_or_default());
-    let file = |ini: &Ini| match ini.get("file") {
-        Some(f) => inside(&at, f),
-        None => pictures(&at)?.into_iter().next().ok_or("no pictures in this folder".to_string()),
-    };
-    Ok(match ini.get("type") {
-        Some("shasha") => Box::new(Shasha::new(screen, &ini, seed)),
-        Some("image") => Box::new(Media::file(&file(&ini)?, &ini, screen)?),
-        Some("sheet") => Box::new(Media::sheet(&file(&ini)?, &ini, screen)?),
-        Some("frames") => Box::new(Media::files(pictures(&at)?, &ini, screen)?),
-        Some(other) => return Err(format!("unknown type '{other}'")),
-        // Nothing said: one picture is a picture, several are frames.
-        None if ini.get("file").is_none() && pictures(&at)?.len() > 1 => {
-            Box::new(Media::files(pictures(&at)?, &ini, screen)?)
-        }
-        None => Box::new(Media::file(&file(&ini)?, &ini, screen)?),
+/// One file: a video, or else a picture.
+fn single(path: &Path, ini: &Ini, screen: (i32, i32)) -> Result<Box<dyn Scene>, String> {
+    Ok(if is_video(path) {
+        Box::new(Video::open(path, ini, screen)?)
+    } else {
+        Box::new(Media::file(path, ini, screen)?)
     })
 }
 
-/// Copy a picture or a folder into `walls`. Returns its new name.
+pub fn open(walls: &Path, name: &str, screen: (i32, i32), seed: u32) -> Result<Box<dyn Scene>, String> {
+    let at = locate(walls, name)?;
+    if at.is_file() {
+        return single(&at, &Ini::default(), screen);
+    }
+    let ini = Ini::parse(&fs::read_to_string(at.join("wall.ini")).unwrap_or_default());
+    let file = |wanted, what| match ini.get("file") {
+        Some(f) => inside(&at, f),
+        None => files(&at, wanted)?.into_iter().next().ok_or(format!("no {what} in this folder")),
+    };
+    Ok(match ini.get("type") {
+        Some("shasha") => Box::new(Shasha::new(screen, &ini, seed)),
+        Some("image") => Box::new(Media::file(&file(is_picture, "pictures")?, &ini, screen)?),
+        Some("sheet") => Box::new(Media::sheet(&file(is_picture, "pictures")?, &ini, screen)?),
+        Some("frames") => Box::new(Media::files(files(&at, is_picture)?, &ini, screen)?),
+        Some("video") => Box::new(Video::open(&file(is_video, "videos")?, &ini, screen)?),
+        Some(other) => return Err(format!("unknown type '{other}'")),
+        None if ini.get("file").is_some() => single(&file(is_media, "")?, &ini, screen)?,
+        // Nothing said: a video if there is one, one picture is a picture, several are frames.
+        None => match (files(&at, is_video)?.first(), files(&at, is_picture)?) {
+            (Some(v), _) => single(v, &ini, screen)?,
+            (None, p) if p.len() > 1 => Box::new(Media::files(p, &ini, screen)?),
+            (None, p) => single(p.first().ok_or("no pictures or videos in this folder")?, &ini, screen)?,
+        },
+    })
+}
+
+/// Copy a picture, a video or a folder into `walls`. Returns its new name.
 pub fn import(walls: &Path, from: &Path) -> Result<String, String> {
     let e = |x: std::io::Error| x.to_string();
-    let (files, stem) = if from.is_dir() {
-        let mut f = pictures(from)?;
+    let (found, stem) = if from.is_dir() {
+        let mut f = files(from, is_media)?;
         let ini = from.join("wall.ini");
         if ini.is_file() {
             f.push(ini);
         }
         (f, from.file_name())
-    } else if is_picture(from) {
+    } else if is_media(from) {
         (vec![from.to_path_buf()], from.file_stem())
     } else {
-        return Err(format!("cannot import {} (use {})", from.display(), PICTURES.join(", ")));
+        let endings = [&PICTURES[..], &VIDEOS].concat().join(", ");
+        return Err(format!("cannot import {} (use {endings})", from.display()));
     };
-    if files.is_empty() {
-        return Err(format!("no pictures in {}", from.display()));
+    if found.is_empty() {
+        return Err(format!("no pictures or videos in {}", from.display()));
     }
     let base = stem.map_or("wall".into(), |s| s.to_string_lossy().into_owned());
     let mut name = base.clone();
@@ -146,7 +170,7 @@ pub fn import(walls: &Path, from: &Path) -> Result<String, String> {
     }
     let to = walls.join(&name);
     fs::create_dir_all(&to).map_err(e)?;
-    for f in files {
+    for f in found {
         fs::copy(&f, to.join(f.file_name().unwrap_or_default())).map_err(e)?;
     }
     // Refuse broken files now instead of showing nothing later.
@@ -214,6 +238,28 @@ mod tests {
         for n in list(&w) {
             assert!(open(&w, &n, (40, 40), 1).is_ok(), "{n}");
         }
+    }
+
+    #[test]
+    fn videos_in_every_place() {
+        let h = home("video");
+        let w = h.join("walls");
+        // Characters that would mean something in a URL
+        let clip = h.join("50% #1 貓.mp4");
+        crate::video::tests::write_mp4(&clip, &[0xff0000; 3]);
+        assert_eq!(import(&w, &clip).unwrap(), "50% #1 貓");
+        fs::create_dir_all(w.join("mixed")).unwrap();
+        fs::copy(&clip, w.join("mixed/clip.MP4")).unwrap();
+        fs::copy(&clip, w.join("loose.mp4")).unwrap();
+        png(&w.join("mixed/preview.png"));
+        assert_eq!(list(&w), ["50% #1 貓", "loose.mp4", "mixed"]);
+        for (ini, wide) in [("", 320), ("type=video", 320), ("file=clip.MP4", 320), ("type=image", 4)] {
+            fs::write(w.join("mixed/wall.ini"), ini).unwrap();
+            assert_eq!(open(&w, "mixed", (40, 40), 1).unwrap().size().0, wide, "{ini}");
+        }
+        assert_eq!(open(&w, "loose.mp4", (40, 40), 1).unwrap().size().0, 320);
+        fs::write(h.join("broken.mp4"), b"nope").unwrap();
+        assert!(import(&w, &h.join("broken.mp4")).is_err() && !w.join("broken").exists());
     }
 
     #[test]

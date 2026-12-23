@@ -5,6 +5,8 @@ pub struct Input {
     pub ms: f32,
     pub mouse: (f32, f32),
     pub clicked: bool,
+    /// how far behind schedule this frame is
+    pub late: Duration,
 }
 
 /// What a scene says after a frame.
@@ -36,6 +38,10 @@ pub trait Scene {
     /// Colour of whatever `dest` leaves uncovered, 0x00RRGGBB.
     fn background(&self) -> u32 {
         0
+    }
+    /// Anything worth a word in the log.
+    fn note(&self) -> &str {
+        ""
     }
     /// Draw into `out`, 0x00RRGGBB, row by row.
     fn frame(&mut self, input: &Input, out: &mut [u32]) -> Tick;
