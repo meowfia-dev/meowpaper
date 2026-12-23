@@ -45,6 +45,13 @@ fn start() -> Result<(), String> {
         .clone()
 }
 
+/// What the graphics card is called. None = Microsoft's pretend card, where the CPU does everything.
+pub fn card_name(device: &ID3D11Device) -> Option<String> {
+    let about = unsafe { device.cast::<IDXGIDevice>().ok()?.GetAdapter().ok()?.GetDesc().ok()? };
+    let name = String::from_utf16_lossy(&about.Description);
+    ((about.VendorId, about.DeviceId) != (0x1414, 0x8c)).then(|| name.trim_end_matches('\0').to_string())
+}
+
 #[derive(Clone)]
 struct Card {
     manager: IMFDXGIDeviceManager,
@@ -68,18 +75,14 @@ fn graphics() -> Option<Card> {
         )
         .ok()?;
         let device = device?;
-        let about = device.cast::<IDXGIDevice>().ok()?.GetAdapter().ok()?.GetDesc().ok()?;
-        if (about.VendorId, about.DeviceId) == (0x1414, 0x8c) {
-            return None; // Microsoft's pretend card: the CPU does everything, with extra steps
-        }
+        let name = card_name(&device)?; // the pretend card would only add extra steps
         // The decoder uses the device from its own threads.
         let _ = device.cast::<ID3D11Multithread>().ok()?.SetMultithreadProtected(true);
         let (mut token, mut manager) = (0, None);
         MFCreateDXGIDeviceManager(&mut token, &mut manager).ok()?;
         let manager: IMFDXGIDeviceManager = manager?;
         manager.ResetDevice(&device, token).ok()?;
-        let name = String::from_utf16_lossy(&about.Description);
-        Some(Card { manager, name: name.trim_end_matches('\0').to_string() })
+        Some(Card { manager, name })
     }
 }
 

@@ -9,7 +9,7 @@ A tiny live wallpaper player for Windows. One folder is one wallpaper.
 ![License: MIT](https://img.shields.io/badge/license-MIT-46d6ff?style=flat-square)
 ![Written in Rust](https://img.shields.io/badge/written_in-Rust-ff5caa?style=flat-square)
 ![Windows 11](https://img.shields.io/badge/Windows-11-b6f03c?style=flat-square)
-![Exe size: about 1.2 MB](https://img.shields.io/badge/exe-about_1.2_MB-ffb830?style=flat-square)
+![Exe size: about 1.4 MB](https://img.shields.io/badge/exe-about_1.4_MB-ffb830?style=flat-square)
 
 **English** · [繁體中文](README.zh-TW.md)
 
@@ -19,11 +19,11 @@ A tiny live wallpaper player for Windows. One folder is one wallpaper.
 
 We wanted a cat living behind the desktop icons, without a web browser running underneath to draw it.
 
-- **Tiny.** One exe of about 1.2 MB. Pictures and Shasha use a few MB of memory. Videos need more, see [below](#good-to-know).
+- **Tiny.** One exe of about 1.4 MB. Pictures and Shasha use a few MB of memory. Videos need more, see [below](#good-to-know).
 - **Polite.** It stops drawing on any monitor that a window is covering.
 - **Sharp.** Pixel art is scaled by whole numbers, so it never blurs.
 - **Quiet.** No installer, no account, no network access.
-- **Yours.** Drop a picture or an MP4 onto the exe and it becomes your wallpaper.
+- **Yours.** Drop a picture, an MP4 or a shader onto the exe and it becomes your wallpaper.
 
 ## Meet the residents
 
@@ -40,6 +40,13 @@ changes within a second.
 Sits on the sill at night and swings its tail. It is one picture and a few lines of text, so it is a good one to copy.
 
 ![A black cat on a window sill in front of a city at night](docs/window-cat.gif)
+
+### bad-signal
+
+A cat trying to reach you on a dead channel. The mouse bends the picture like a magnet, and a click upsets it.
+It is one shader file, with the knobs to play with at the top.
+
+![A neon cat face on a noisy screen, tearing into blue and pink strips](docs/bad-signal.gif)
 
 <details>
 <summary>What it looks like on a real desktop</summary>
@@ -65,7 +72,7 @@ Keep `meowpaper.exe`, `meowpaper.ini` and the `walls` folder together.
 | `meowpaper` | start |
 | `meowpaper list` | show what is in the `walls` folder |
 | `meowpaper use NAME` | switch wallpaper |
-| `meowpaper import PATH` | copy in a picture, a video or a folder of frames, and use it |
+| `meowpaper import PATH` | copy in a picture, a video, a shader or a folder of frames, and use it |
 | `meowpaper stop` | stop and bring your normal wallpaper back |
 
 To start it with Windows, put a shortcut to it in the folder that `shell:startup` opens.
@@ -76,6 +83,29 @@ To start it with Windows, put a shortcut to it in the folder that `shell:startup
 PNG, JPEG, GIF, WebP and BMP work. Several pictures in one folder play in order, with `2.png` before `10.png`.
 
 **A video:** put an MP4 in the folder instead, or run `meowpaper import clip.mp4`. It loops, without sound.
+
+**A shader:** put an `.hlsl` file in the folder. You write one function, which gets a position and returns a colour.
+This is a whole wallpaper:
+
+```hlsl
+float3 wall(float2 pos)
+{
+    float2 p = pos / size;
+    float glow = 0.02 / distance(pos / size.y, mouse / size.y);
+    return float3(p.x, 0.3, p.y) * (0.6 + 0.4 * sin(time)) + glow;
+}
+```
+
+| You can use | What it is |
+|---|---|
+| `pos` | the pixel being drawn, from the top left |
+| `size` | how many pixels there are |
+| `mouse` | where the mouse is, in the same pixels |
+| `time` | seconds, starting again every hour |
+| `click` | seconds since the desktop was last clicked, 3600 if it never was |
+| `seed` | a number from 0 to 1, different every time it starts |
+
+Save the file and the desktop changes within a second. If there is a mistake, the desktop shows the line and what is wrong with it.
 
 **A little text:** add a `wall.ini`. This is all of window-cat:
 
@@ -94,12 +124,13 @@ All of them are optional.
 
 | Key | Values | Default |
 |---|---|---|
-| `type` | `image` (also GIF/WebP), `video`, `frames`, `sheet`, `shasha` | guessed |
-| `file` | picture or video inside this folder | first one, videos before pictures |
+| `type` | `image` (also GIF/WebP), `video`, `shader`, `frames`, `sheet`, `shasha` | guessed |
+| `file` | picture, video or shader inside this folder | first one: shaders, then videos, then pictures |
 | `fit` | `cover`, `contain`, `stretch`, `center` | `cover` |
 | `scale` | `pixel`, `smooth` | `pixel` up to 400 px wide |
 | `background` | `#rrggbb` | black |
-| `fps` | 0.1 to 60, for `frames` and `sheet` | 8 |
+| `fps` | 0.1 to 60, for `frames`, `sheet` and `shader` | 8, or 30 for a shader |
+| `pixel` | 1 to 64, how many screen pixels wide one shader pixel is. Bigger is blockier and much lighter | 1 |
 | `cols`, `rows`, `count` | grid of a `sheet` | 1, 1, all |
 
 For a different wallpaper on the second monitor, set `wall.2 = NAME` in `meowpaper.ini`.
@@ -125,8 +156,13 @@ To share a wallpaper, zip its folder.
 
 ## Good to know
 
-**Can I use wallpapers from strangers?** Wallpapers are only data. Nothing in them is run, and `file` cannot
-point outside the wallpaper's own folder. Pictures and videos still have to be decoded, videos by Windows itself, so the usual care applies.
+**Can I use wallpapers from strangers?** Pictures and videos are only data. A shader is a small program: it can only work out
+colours and has no way to open files or go online, but a badly written one can keep your graphics card busy. You can read it first, it is a text file.
+`file` cannot point outside the wallpaper's own folder. Pictures, videos and shaders all go through decoders and compilers, some of them part of Windows, so the usual care applies.
+
+**What if a shader is too heavy?** meowpaper lowers its frame rate, so that drawing takes at most about half of the time.
+If one frame takes more than 4 seconds, it gives up, says so on the desktop, and leaves that file alone until you save it again.
+On a real graphics card, a shader that never ends may make the screen go black for a moment while Windows resets the driver. We have not tested that.
 
 **Windows warns me about it.** The exe is not signed. SmartScreen may warn, and Smart App Control blocks it.
 Please don't turn that off just for a wallpaper. Skip meowpaper on that PC.
@@ -155,19 +191,22 @@ so the CPU did all the work:
 
 With a graphics card, the card does the decoding. When the PC is too busy, frames are dropped.
 
-**What has been tested?** One Windows 11 virtual machine with one monitor. Decoding on a real graphics card was tested
-on one NVIDIA card, but **not** as a wallpaper on a real desktop. There is code for several monitors, Windows 10,
+**And a shader?** On that same machine, bad-signal (`pixel = 3`, 30 fps) used 6 to 31% of one core and about 7 MB, and 0% behind a
+maximised window. With `pixel = 1`, one frame of it took 12 ms at 1280x800 and 91 ms at 4K without a graphics card. On an RTX 4090 it took 4 ms and 14 ms.
+
+**What has been tested?** One Windows 11 virtual machine with one monitor. Videos and shaders were tried on one real
+graphics card (NVIDIA), but **not** as a wallpaper on a real desktop. There is code for several monitors, Windows 10,
 Windows N and mixed DPI, but we have **not tested** those yet, or animated WebP, `.m4v`, `.mov`, HDR video, or AMD and
 Intel graphics. If you try one, tell us how it went.
 
-**What can't it do?** No shaders or sound. Large GIFs are drawn by the CPU.
-It does not read Wallpaper Engine projects.
+**What can't it do?** No sound. Large GIFs are drawn by the CPU. A shader is one file: no textures and no `#include`.
+Shadertoy code is GLSL and has to be rewritten. It does not read Wallpaper Engine projects.
 
-**What's next?** Shaders, so that you can write a moving wallpaper without Rust.
+**What's next?** A ready-made exe, so that you do not need Rust to try it.
 
 ## License
 
-[MIT](LICENSE), and that includes Shasha and window-cat. Use them, change them, sell them. Just keep the license notice.
+[MIT](LICENSE), and that includes Shasha, window-cat and bad-signal. Use them, change them, sell them. Just keep the license notice.
 
 <div align="center">
 

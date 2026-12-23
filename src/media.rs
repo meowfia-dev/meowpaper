@@ -72,7 +72,8 @@ fn limits() -> Limits {
 }
 
 pub fn oops(p: &Path, e: impl std::fmt::Display) -> String {
-    format!("{}: {e}", p.display())
+    let p = p.display().to_string();
+    format!("{}: {e}", p.trim_start_matches(r"\\?\"))
 }
 
 fn read_still(p: &Path) -> Result<RgbaImage, String> {

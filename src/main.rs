@@ -4,12 +4,15 @@ mod desktop;
 mod ini;
 mod library;
 mod media;
+mod notice;
 mod scene;
+mod shader;
 mod shasha;
 mod video;
 
 use desktop::{wide, Monitor, Wall};
 use ini::Ini;
+use notice::Notice;
 use scene::{Input, Scene};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -25,11 +28,11 @@ meowpaper                 start (settings: meowpaper.ini)
 meowpaper stop            stop and bring the normal wallpaper back
 meowpaper list            show what is in the walls folder
 meowpaper use NAME        switch wallpaper
-meowpaper import PATH     copy a picture, a video or a folder of frames into walls and use it
+meowpaper import PATH     copy a picture, video, shader or folder into walls and use it
   --home DIR              use DIR instead of the folder meowpaper.exe is in
   --log                   write speed numbers to meowpaper.log every 5 seconds
 
-You can also drop a picture or a video onto meowpaper.exe.";
+You can also drop a picture, a video or a shader onto meowpaper.exe.";
 
 /// A windows-subsystem program has no console of its own, so borrow the caller's.
 fn borrow_console() -> bool {
@@ -109,9 +112,15 @@ fn stamp(home: &Home) -> Stamp {
     let monitors = desktop::monitors();
     let mut files = vec![modified(&home.ini())];
     for i in 0..monitors.len() {
-        files.push(modified(&library::watch_file(&home.walls(), &wall_name(&cfg, i))));
+        let watched = library::watch_files(&home.walls(), &wall_name(&cfg, i));
+        files.extend(watched.iter().map(|p| modified(p)));
     }
     Stamp { monitors, files }
+}
+
+fn notice(why: &str, m: &Monitor) -> Box<dyn Scene> {
+    let text = format!("meowpaper cannot show this wallpaper.\n\n{why}\n\nSave a fixed file and it will try again.");
+    Box::new(Notice::new(text, (m.area.w, m.area.h)))
 }
 
 /// The bool is true when the desktop was not ready (explorer still starting): try again soon.
@@ -123,12 +132,12 @@ fn build(home: &Home, monitors: &[Monitor]) -> (Vec<Stage>, bool) {
         let seed = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_or(1, |d| d.subsec_nanos());
-        // On error leave this monitor alone: the normal wallpaper stays visible.
+        // On error the desktop says why: nobody would think of looking in a log.
         let scene = match library::open(&home.walls(), &name, (m.area.w, m.area.h), seed) {
             Ok(s) => s,
             Err(e) => {
                 home.log(&format!("monitor {}: {name}: {e}", i + 1));
-                continue;
+                notice(&e, m)
             }
         };
         let Some(wall) = Wall::attach(m.area) else {
@@ -154,6 +163,20 @@ fn build(home: &Home, monitors: &[Monitor]) -> (Vec<Stage>, bool) {
     (stages, retry)
 }
 
+/// Leaves a shader that cannot be stopped behind, by starting over in a new process.
+/// That one waits until this one is gone, and knows which file not to run.
+fn start_over(home: &Home, stats: bool, frozen: String) -> ! {
+    home.log("restarting to get rid of a shader that does not finish");
+    let mut next = std::process::Command::new(std::env::current_exe().unwrap_or_default());
+    next.arg("--home").arg(&home.0).args(stats.then_some("--log")).env(shader::FROZEN_VAR, frozen);
+    if let Err(e) = next.spawn() {
+        home.log(&format!("cannot restart: {e}"));
+        desktop::restore_wallpaper();
+    }
+    // Nothing is cleaned up on purpose: that would wait for the shader.
+    std::process::exit(1)
+}
+
 fn run(home: &Home, stop: HANDLE, stats: bool) {
     let start = Instant::now();
     let mut now_stamp = stamp(home);
@@ -162,6 +185,9 @@ fn run(home: &Home, stop: HANDLE, stats: bool) {
     let (mut frames, mut work) = (0u32, Duration::ZERO);
 
     loop {
+        if let Some(frozen) = shader::runaway() {
+            start_over(home, stats, frozen);
+        }
         // Wake for the next frame, or four times a second to look around.
         let due = stages.iter().filter(|s| !s.paused).map(|s| s.next).min();
         let wait = due
@@ -213,6 +239,13 @@ fn run(home: &Home, stop: HANDLE, stats: bool) {
                 };
                 s.was_down = down;
                 let t = s.scene.frame(&input, &mut s.px);
+                if let Some(why) = s.scene.failed() {
+                    home.log(why);
+                    s.scene = notice(why, &s.monitor);
+                    s.px = vec![0; s.scene.size().0 * s.scene.size().1];
+                    s.next = now;
+                    continue;
+                }
                 changed |= t.changed;
                 s.next = (s.next + t.wait).max(now); // late frames are dropped, not chased
             }
@@ -243,8 +276,18 @@ fn main() {
     args.retain(|a| a != "--log");
     let home = Home(dir);
 
-    let stop = unsafe { CreateEventW(null(), 1, 0, wide("Local\\MeowpaperStop").as_ptr()) };
-    let running = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+    let only_one = || unsafe {
+        let h = CreateEventW(null(), 1, 0, wide("Local\\MeowpaperStop").as_ptr());
+        (h, GetLastError() == ERROR_ALREADY_EXISTS)
+    };
+    let (mut stop, mut running) = only_one();
+    // After `start_over` the old process needs a moment to go away.
+    let patience = Instant::now() + Duration::from_secs(10);
+    while running && std::env::var_os(shader::FROZEN_VAR).is_some() && Instant::now() < patience {
+        unsafe { CloseHandle(stop) };
+        std::thread::sleep(Duration::from_millis(50));
+        (stop, running) = only_one();
+    }
 
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     let import = |p: &str| {

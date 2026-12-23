@@ -1,6 +1,6 @@
 [package]
 name = "meowpaper"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "A tiny live wallpaper player for Windows. One folder, one wallpaper."
 license = "MIT"
@@ -11,6 +11,7 @@ keywords = ["wallpaper", "live-wallpaper", "desktop", "pixel-art", "windows"]
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 windows = { version = "0.101", features = [
   "Win32_Graphics_Direct3D",
+  "Win32_Graphics_Direct3D_Fxc",
   "Win32_Graphics_Direct3D11",
   "Win32_Graphics_Dxgi",
   "Win32_Graphics_Dxgi_Common",

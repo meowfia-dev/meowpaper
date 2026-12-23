@@ -43,6 +43,10 @@ pub trait Scene {
     fn note(&self) -> &str {
         ""
     }
+    /// Why this scene cannot go on, if it cannot. It is then replaced by a page saying so.
+    fn failed(&self) -> Option<&str> {
+        None
+    }
     /// Draw into `out`, 0x00RRGGBB, row by row.
     fn frame(&mut self, input: &Input, out: &mut [u32]) -> Tick;
 }

@@ -1,10 +1,11 @@
 //! The `walls` folder: finding, opening and importing wallpapers.
 //!
-//! Wallpapers come from strangers, so they are only ever data: nothing in them is run,
-//! and `file =` cannot point outside the wallpaper's own folder.
+//! Wallpapers come from strangers. `file =` cannot point outside the wallpaper's own folder, and
+//! the only thing in one that is ever run is a shader (see shader.rs for what that may do).
 use crate::ini::Ini;
 use crate::media::Media;
 use crate::scene::Scene;
+use crate::shader::Shader;
 use crate::shasha::Shasha;
 use crate::video::Video;
 use std::fs;
@@ -12,6 +13,7 @@ use std::path::{Component, Path, PathBuf};
 
 const PICTURES: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
 const VIDEOS: [&str; 3] = ["mp4", "m4v", "mov"];
+const SHADERS: [&str; 1] = ["hlsl"];
 
 fn has_ending(p: &Path, endings: &[&str]) -> bool {
     p.extension()
@@ -24,8 +26,11 @@ fn is_picture(p: &Path) -> bool {
 fn is_video(p: &Path) -> bool {
     has_ending(p, &VIDEOS)
 }
+fn is_shader(p: &Path) -> bool {
+    has_ending(p, &SHADERS)
+}
 fn is_media(p: &Path) -> bool {
-    is_picture(p) || is_video(p)
+    is_picture(p) || is_video(p) || is_shader(p)
 }
 
 fn plain_name(name: &str) -> bool {
@@ -88,10 +93,15 @@ fn locate(walls: &Path, name: &str) -> Result<PathBuf, String> {
     Err(format!("no wallpaper called '{name}'"))
 }
 
-/// The file whose changes should reload this wallpaper.
-pub fn watch_file(walls: &Path, name: &str) -> PathBuf {
+/// The files whose changes should reload this wallpaper: the ones people edit by hand.
+pub fn watch_files(walls: &Path, name: &str) -> Vec<PathBuf> {
     let p = walls.join(name);
-    if p.is_file() { p } else { p.join("wall.ini") }
+    if p.is_file() {
+        return vec![p];
+    }
+    let mut v = files(&p, is_shader).unwrap_or_default();
+    v.push(p.join("wall.ini"));
+    v
 }
 
 pub fn list(walls: &Path) -> Vec<String> {
@@ -106,9 +116,11 @@ pub fn list(walls: &Path) -> Vec<String> {
     v
 }
 
-/// One file: a video, or else a picture.
-fn single(path: &Path, ini: &Ini, screen: (i32, i32)) -> Result<Box<dyn Scene>, String> {
-    Ok(if is_video(path) {
+/// One file: a shader, a video, or else a picture.
+fn single(path: &Path, ini: &Ini, screen: (i32, i32), seed: u32) -> Result<Box<dyn Scene>, String> {
+    Ok(if is_shader(path) {
+        Box::new(Shader::open(path, ini, screen, seed)?)
+    } else if is_video(path) {
         Box::new(Video::open(path, ini, screen)?)
     } else {
         Box::new(Media::file(path, ini, screen)?)
@@ -118,7 +130,7 @@ fn single(path: &Path, ini: &Ini, screen: (i32, i32)) -> Result<Box<dyn Scene>, 
 pub fn open(walls: &Path, name: &str, screen: (i32, i32), seed: u32) -> Result<Box<dyn Scene>, String> {
     let at = locate(walls, name)?;
     if at.is_file() {
-        return single(&at, &Ini::default(), screen);
+        return single(&at, &Ini::default(), screen, seed);
     }
     let ini = Ini::parse(&fs::read_to_string(at.join("wall.ini")).unwrap_or_default());
     let file = |wanted, what| match ini.get("file") {
@@ -131,18 +143,20 @@ pub fn open(walls: &Path, name: &str, screen: (i32, i32), seed: u32) -> Result<B
         Some("sheet") => Box::new(Media::sheet(&file(is_picture, "pictures")?, &ini, screen)?),
         Some("frames") => Box::new(Media::files(files(&at, is_picture)?, &ini, screen)?),
         Some("video") => Box::new(Video::open(&file(is_video, "videos")?, &ini, screen)?),
+        Some("shader") => Box::new(Shader::open(&file(is_shader, "shaders")?, &ini, screen, seed)?),
         Some(other) => return Err(format!("unknown type '{other}'")),
-        None if ini.get("file").is_some() => single(&file(is_media, "")?, &ini, screen)?,
-        // Nothing said: a video if there is one, one picture is a picture, several are frames.
-        None => match (files(&at, is_video)?.first(), files(&at, is_picture)?) {
-            (Some(v), _) => single(v, &ini, screen)?,
-            (None, p) if p.len() > 1 => Box::new(Media::files(p, &ini, screen)?),
-            (None, p) => single(p.first().ok_or("no pictures or videos in this folder")?, &ini, screen)?,
+        None if ini.get("file").is_some() => single(&file(is_media, "")?, &ini, screen, seed)?,
+        // Nothing said: a shader or a video if there is one (pictures next to it are previews),
+        // one picture is a picture, several are frames.
+        None => match (files(&at, is_shader)?.first(), files(&at, is_video)?.first(), files(&at, is_picture)?) {
+            (Some(f), ..) | (None, Some(f), _) => single(f, &ini, screen, seed)?,
+            (.., p) if p.len() > 1 => Box::new(Media::files(p, &ini, screen)?),
+            (.., p) => single(p.first().ok_or("no picture, video or shader in this folder")?, &ini, screen, seed)?,
         },
     })
 }
 
-/// Copy a picture, a video or a folder into `walls`. Returns its new name.
+/// Copy a picture, a video, a shader or a folder into `walls`. Returns its new name.
 pub fn import(walls: &Path, from: &Path) -> Result<String, String> {
     let e = |x: std::io::Error| x.to_string();
     let (found, stem) = if from.is_dir() {
@@ -155,11 +169,11 @@ pub fn import(walls: &Path, from: &Path) -> Result<String, String> {
     } else if is_media(from) {
         (vec![from.to_path_buf()], from.file_stem())
     } else {
-        let endings = [&PICTURES[..], &VIDEOS].concat().join(", ");
+        let endings = [&PICTURES[..], &VIDEOS, &SHADERS].concat().join(", ");
         return Err(format!("cannot import {} (use {endings})", from.display()));
     };
     if found.is_empty() {
-        return Err(format!("no pictures or videos in {}", from.display()));
+        return Err(format!("no picture, video or shader in {}", from.display()));
     }
     let base = stem.map_or("wall".into(), |s| s.to_string_lossy().into_owned());
     let mut name = base.clone();
@@ -260,6 +274,25 @@ mod tests {
         assert_eq!(open(&w, "loose.mp4", (40, 40), 1).unwrap().size().0, 320);
         fs::write(h.join("broken.mp4"), b"nope").unwrap();
         assert!(import(&w, &h.join("broken.mp4")).is_err() && !w.join("broken").exists());
+    }
+
+    #[test]
+    fn shaders_in_every_place() {
+        let h = home("shader");
+        let w = h.join("walls");
+        let good = "float3 wall(float2 pos) { return 1; }";
+        fs::write(h.join("glow.hlsl"), good).unwrap();
+        assert_eq!(import(&w, &h.join("glow.hlsl")).unwrap(), "glow");
+        fs::write(w.join("loose.hlsl"), good).unwrap();
+        png(&w.join("glow/preview.png"));
+        for n in ["glow", "loose.hlsl"] {
+            assert_eq!(open(&w, n, (40, 30), 1).unwrap().size(), (40, 30), "{n}");
+        }
+        assert_eq!(watch_files(&w, "glow"), [w.join("glow/glow.hlsl"), w.join("glow/wall.ini")]);
+        assert_eq!(watch_files(&w, "loose.hlsl"), [w.join("loose.hlsl")]);
+        fs::write(h.join("broken.hlsl"), "float3 wall(float2 pos) { return x; }").unwrap();
+        let e = import(&w, &h.join("broken.hlsl")).unwrap_err();
+        assert!(e.contains("line 1") && !w.join("broken").exists(), "{e}");
     }
 
     #[test]
